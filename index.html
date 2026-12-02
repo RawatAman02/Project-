@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="theme-color" content="#0f1a14">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<title>Trek Finder</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0f1a14;color:#e8f0ea;font-family:system-ui,sans-serif;padding:14px;max-width:520px;margin:auto}
+h1{font-size:18px;margin:4px 0 12px}
+.card{background:#18281f;border-radius:14px;padding:14px;margin-bottom:12px}
+.big{font-size:44px;font-weight:700;line-height:1}
+.sub{opacity:.7;font-size:13px;margin-top:4px}
+#top{display:flex;align-items:center;gap:12px}
+#arrow{width:110px;height:110px;flex:none;transition:transform .2s linear}
+.row{display:flex;gap:10px}.row>*{flex:1}
+input,select,button{width:100%;padding:12px;border-radius:10px;border:1px solid #2f4a3a;background:#0f1a14;color:#e8f0ea;font-size:15px;margin-top:8px}
+button{background:#2e7d4f;border:0;font-weight:600}
+button.alt{background:#2a3b31}
+.up{color:#ffb74d}.down{color:#64b5f6}.ok{color:#81c784}.bad{color:#e57373}
+small{opacity:.6}
+canvas{width:100%;aspect-ratio:1;display:block;background:#0b130e;border-radius:12px}
+.tabs{display:flex;gap:8px;margin-bottom:8px}.tabs button{margin:0;padding:8px}
+details summary{font-weight:600;cursor:pointer;padding:4px 0}
+</style>
+</head>
+<body>
+<h1>⛰️ Trek Finder <small id="net"></small></h1>
+
+<div class="card">
+  <div id="top">
+    <svg id="arrow" viewBox="0 0 100 100"><circle cx="50" cy="50" r="46" fill="none" stroke="#2f4a3a" stroke-width="3"/><path d="M50 12 L70 58 L50 48 L30 58 Z" fill="#81c784"/></svg>
+    <div>
+      <div class="big" id="dist">--</div>
+      <div class="sub" id="tname">destination chuno</div>
+      <div id="trend" class="sub"></div>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="big" id="vert">--</div>
+  <div class="sub" id="vertSub">upar/neeche kitna jaana hai</div>
+</div>
+
+<div class="card">
+  <canvas id="radar" width="480" height="480"></canvas>
+  <div class="sub" id="scaleTxt">Radar map (offline). 🟠 destination · 🔵 aapka trail · 🟢 GPX route</div>
+  <div class="row">
+    <button class="alt" id="orient">🧭 Heading-up</button>
+    <button class="alt" id="zoomBtn">🔍 Auto zoom</button>
+  </div>
+</div>
+
+<div class="card">
+  <div class="sub" id="me">GPS ka intezaar...</div>
+  <button id="startBtn">▶ GPS + Compass chalu karo</button>
+</div>
+
+<div class="card">
+  <b>Destination</b>
+  <input id="dlat" inputmode="text" placeholder="Latitude (ya poora '28.61, 77.20' paste karo)">
+  <input id="dlon" inputmode="decimal" placeholder="Longitude">
+  <input id="dalt" inputmode="decimal" placeholder="Height (m) – khaali chhodo to GPX se auto lega">
+  <input id="dname" placeholder="Naam (jaise Camp-2)">
+  <div class="row">
+    <button id="saveDest">💾 Save + target</button>
+    <button class="alt" id="hereDest">📍 Yahi jagah</button>
+  </div>
+  <select id="saved"></select>
+  <div class="row">
+    <button class="alt" id="useSaved">Target banao</button>
+    <button class="alt" id="delSaved">Hatao</button>
+  </div>
+</div>
+
+<div class="card">
+  <b>Wapas ka raasta</b>
+  <div class="sub" id="trailInfo">Trail apne aap record hota hai (har ~10 m).</div>
+  <div class="row">
+    <button class="alt" id="startPt">🏁 Start save</button>
+    <button class="alt" id="backStart">↩ Start par wapas</button>
+  </div>
+  <div class="row">
+    <button class="alt" id="expTrail">⬇ Trail GPX</button>
+    <button class="alt" id="clrTrail">🗑 Trail saaf</button>
+  </div>
+</div>
+
+<div class="card">
+  <b>GPX import (route / waypoints)</b>
+  <div class="sub">Gaia, OsmAnd, Maps.me, AllTrails jaise apps se GPX file lo. Isme route + height hoti hai. Offline kaam karta hai.</div>
+  <input type="file" id="gpxFile" accept=".gpx,application/gpx+xml,text/xml">
+  <div class="sub" id="gpxInfo"></div>
+  <button class="alt" id="gpxClr">GPX hatao</button>
+</div>
+
+<div class="card">
+  <b>Height sahi karo (calibrate)</b>
+  <div class="sub">GPS height 10-30 m galat ho sakti hai. Kisi jagah ki asli height pata ho to daalo.</div>
+  <input id="calAlt" inputmode="decimal" placeholder="Abhi ki asli height (m)">
+  <button class="alt" id="calBtn">Calibrate</button>
+</div>
+
+<script>
+(function(){
+var $=function(i){return document.getElementById(i)};
+var R=6371000,rad=Math.PI/180;
+function get(k,d){try{var v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}}
+function set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){alert('Phone storage full ya band hai')}}
+
+var dests=get('dests',[]),target=get('target',null),calOff=get('calOff',0),startPoint=get('startPt',null);
+var trail=get('trail',[]),gpx=get('gpx',{track:[],wpts:[]});
+var pos=null,heading=null,lastDist=null,lastT=0,trendTxt='',altBuf=[],headUp=true,zoomM=0;
+
+function haversine(a,b,c,d){
+  var dLat=(c-a)*rad,dLon=(d-b)*rad;
+  var h=Math.sin(dLat/2)*Math.sin(dLat/2)+Math.cos(a*rad)*Math.cos(c*rad)*Math.sin(dLon/2)*Math.sin(dLon/2);
+  return 2*R*Math.asin(Math.sqrt(h));
+}
+function bearing(a,b,c,d){
+  var y=Math.sin((d-b)*rad)*Math.cos(c*rad);
+  var x=Math.cos(a*rad)*Math.sin(c*rad)-Math.sin(a*rad)*Math.cos(c*rad)*Math.cos((d-b)*rad);
+  return (Math.atan2(y,x)/rad+360)%360;
+}
+function fmt(m){return m>=1000?(m/1000).toFixed(2)+' km':Math.round(m)+' m'}
+
+/* ---------- saved list ---------- */
+function renderSaved(){
+  var s=$('saved');s.innerHTML='';
+  dests.forEach(function(d,i){var o=document.createElement('option');o.value=i;o.textContent=d.name+' ('+d.lat.toFixed(4)+', '+d.lon.toFixed(4)+')'+(d.alt!=null?' '+Math.round(d.alt)+'m':'');s.appendChild(o)});
+}
+function fillForm(d){$('dlat').value=d.lat;$('dlon').value=d.lon;$('dalt').value=d.alt==null?'':Math.round(d.alt);$('dname').value=d.name||''}
+renderSaved();if(target)fillForm(target);
+
+/* ---------- elevation from GPX / known points ---------- */
+function autoAlt(lat,lon){
+  var best=null,bd=300,all=[].concat(gpx.track,gpx.wpts.map(function(w){return [w.lat,w.lon,w.alt]}),
+    trail.filter(function(t){return t[2]!=null}),dests.filter(function(d){return d.alt!=null}).map(function(d){return [d.lat,d.lon,d.alt]}));
+  for(var i=0;i<all.length;i++){var p=all[i];if(p[2]==null)continue;
+    var dd=haversine(lat,lon,p[0],p[1]);if(dd<bd){bd=dd;best=p[2]}}
+  return best;
+}
+
+function readForm(){
+  var a=$('dlat').value.trim();
+  if(a.indexOf(',')>0&&!$('dlon').value){var pr=a.split(',');$('dlat').value=pr[0].trim();$('dlon').value=pr[1].trim()}
+  var lat=parseFloat($('dlat').value),lon=parseFloat($('dlon').value),alt=parseFloat($('dalt').value);
+  if(isNaN(lat)||isNaN(lon)||Math.abs(lat)>90||Math.abs(lon)>180)return null;
+  var au=false;
+  if(isNaN(alt)){var g=autoAlt(lat,lon);if(g!=null){alt=Math.round(g);au=true}}
+  return {name:$('dname').value||'Target',lat:lat,lon:lon,alt:isNaN(alt)?null:alt,auto:au};
+}
+$('saveDest').onclick=function(){var d=readForm();if(!d){alert('Sahi Latitude/Longitude daalo');return}
+  dests.push(d);set('dests',dests);target=d;set('target',d);fillForm(d);renderSaved();lastDist=null;update();
+  if(d.auto)alert('Height GPX/trail se auto mili: '+d.alt+' m')};
+$('hereDest').onclick=function(){if(!pos){alert('Pehle GPS chalu karo');return}
+  var d={name:$('dname').value||'Point '+(dests.length+1),lat:pos.coords.latitude,lon:pos.coords.longitude,alt:curAlt()!=null?Math.round(curAlt()):null};
+  dests.push(d);set('dests',dests);renderSaved();fillForm(d)};
+$('useSaved').onclick=function(){var d=dests[+$('saved').value];if(!d)return;target=d;set('target',d);fillForm(d);lastDist=null;update()};
+$('delSaved').onclick=function(){var i=+$('saved').value;if(isNaN(i))return;dests.splice(i,1);set('dests',dests);renderSaved()};
+
+/* ---------- height ---------- */
+function curAlt(){
+  if(!altBuf.length)return null;
+  var s=0;altBuf.forEach(function(v){s+=v});return s/altBuf.length+calOff;
+}
+$('calBtn').onclick=function(){var v=parseFloat($('calAlt').value);
+  if(isNaN(v)||!altBuf.length){alert('GPS height abhi nahi mil rahi ya value galat hai');return}
+  var raw=curAlt()-calOff;calOff=v-raw;set('calOff',calOff);update()};
+
+/* ---------- start / back ---------- */
+$('startPt').onclick=function(){if(!pos){alert('Pehle GPS chalu karo');return}
+  startPoint={name:'Start',lat:pos.coords.latitude,lon:pos.coords.longitude,alt:curAlt()!=null?Math.round(curAlt()):null};
+  set('startPt',startPoint);alert('Start point save ho gaya')};
+$('backStart').onclick=function(){
+  var sp=startPoint||(trail.length?{name:'Start (trail)',lat:trail[0][0],lon:trail[0][1],alt:trail[0][2]}:null);
+  if(!sp){alert('Start point ya trail nahi hai');return}
+  target=sp;set('target',target);fillForm(target);lastDist=null;update()};
+
+/* ---------- trail ---------- */
+function trailInfo(){var d=0;for(var i=1;i<trail.length;i++)d+=haversine(trail[i-1][0],trail[i-1][1],trail[i][0],trail[i][1]);
+  $('trailInfo').textContent='Trail: '+trail.length+' points, '+fmt(d)+' chale'}
+function recTrail(c){
+  if(c.accuracy>40)return;
+  var l=trail[trail.length-1];
+  if(!l||haversine(l[0],l[1],c.latitude,c.longitude)>=10){
+    trail.push([+c.latitude.toFixed(6),+c.longitude.toFixed(6),curAlt()!=null?Math.round(curAlt()):null,Date.now()]);
+    if(trail.length>4000)trail.shift();
+    set('trail',trail);trailInfo();
+  }
+}
+trailInfo();
+$('clrTrail').onclick=function(){if(confirm('Trail saaf kar dein?')){trail=[];set('trail',trail);trailInfo();update()}};
+$('expTrail').onclick=function(){
+  if(!trail.length){alert('Trail khaali hai');return}
+  var x='<?xml version="1.0"?><gpx version="1.1" creator="TrekFinder" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>Trail</name><trkseg>';
+  trail.forEach(function(p){x+='<trkpt lat="'+p[0]+'" lon="'+p[1]+'">'+(p[2]!=null?'<ele>'+p[2]+'</ele>':'')+'<time>'+new Date(p[3]).toISOString()+'</time></trkpt>'});
+  x+='</trkseg></trk></gpx>';
+  var a=document.createElement('a');a.href=URL.createObjectURL(new Blob([x],{type:'application/gpx+xml'}));a.download='trail.gpx';document.body.appendChild(a);a.click();a.remove();
+};
+
+/* ---------- GPX import ---------- */
+function gpxInfo(){$('gpxInfo').textContent=gpx.track.length||gpx.wpts.length?('Loaded: route '+gpx.track.length+' points, '+gpx.wpts.length+' waypoints'):'Koi GPX load nahi hai'}
+gpxInfo();
+$('gpxFile').onchange=function(e){
+  var f=e.target.files[0];if(!f)return;
+  var r=new FileReader();
+  r.onload=function(){
+    try{
+      var doc=new DOMParser().parseFromString(r.result,'text/xml');
+      var tp=[].slice.call(doc.getElementsByTagName('trkpt')).concat([].slice.call(doc.getElementsByTagName('rtept')));
+      var step=Math.max(1,Math.ceil(tp.length/1500)),tr=[];
+      for(var i=0;i<tp.length;i+=step){var el=tp[i].getElementsByTagName('ele')[0];
+        tr.push([+(+tp[i].getAttribute('lat')).toFixed(6),+(+tp[i].getAttribute('lon')).toFixed(6),el?Math.round(+el.textContent):null])}
+      var wp=[].slice.call(doc.getElementsByTagName('wpt')).map(function(w){
+        var n=w.getElementsByTagName('name')[0],el=w.getElementsByTagName('ele')[0];
+        return {name:n?n.textContent:'WP',lat:+w.getAttribute('lat'),lon:+w.getAttribute('lon'),alt:el?Math.round(+el.textContent):null}});
+      gpx={track:tr,wpts:wp};set('gpx',gpx);
+      wp.forEach(function(w){dests.push(w)});set('dests',dests);renderSaved();
+      gpxInfo();update();
+    }catch(err){alert('GPX padh nahi paya')}
+  };
+  r.readAsText(f);
+};
+$('gpxClr').onclick=function(){gpx={track:[],wpts:[]};set('gpx',gpx);gpxInfo();update()};
+
+/* ---------- sensors ---------- */
+function onHeading(e){
+  var h=null;
+  if(typeof e.webkitCompassHeading==='number')h=e.webkitCompassHeading;
+  else if((e.absolute||e.type==='deviceorientationabsolute')&&e.alpha!=null)h=(360-e.alpha)%360;
+  if(h==null)return;
+  if(heading==null)heading=h;
+  else{var a=heading*rad,b=h*rad;
+    heading=(Math.atan2(.8*Math.sin(a)+.2*Math.sin(b),.8*Math.cos(a)+.2*Math.cos(b))/rad+360)%360}
+  update();
+}
+function startSensors(){
+  if(navigator.geolocation){
+    navigator.geolocation.watchPosition(function(p){
+      pos=p;
+      if(p.coords.altitude!=null){altBuf.push(p.coords.altitude);if(altBuf.length>6)altBuf.shift()}
+      recTrail(p.coords);update();
+    },function(err){$('me').textContent='GPS error: '+err.message},{enableHighAccuracy:true,maximumAge:2000,timeout:30000});
+  }else $('me').textContent='Is device me GPS support nahi hai';
+  var go=function(){
+    window.addEventListener('deviceorientationabsolute',onHeading,true);
+    window.addEventListener('deviceorientation',onHeading,true);
+  };
+  if(typeof DeviceOrientationEvent!=='undefined'&&typeof DeviceOrientationEvent.requestPermission==='function'){
+    DeviceOrientationEvent.requestPermission().then(function(r){if(r==='granted')go()}).catch(function(){});
+  }else go();
+  try{if(navigator.wakeLock)navigator.wakeLock.request('screen').catch(function(){})}catch(e){}
+  $('startBtn').style.display='none';
+}
+$('startBtn').onclick=startSensors;
+
+/* ---------- radar ---------- */
+var cv=$('radar'),cx=cv.getContext('2d');
+$('orient').onclick=function(){headUp=!headUp;$('orient').textContent=headUp?'🧭 Heading-up':'⬆ North-up';update()};
+var zi=0,zooms=[0,50,200,1000,5000];
+$('zoomBtn').onclick=function(){zi=(zi+1)%zooms.length;zoomM=zooms[zi];$('zoomBtn').textContent=zoomM?'🔍 '+fmt(zoomM):'🔍 Auto zoom';update()};
+function drawRadar(flat){
+  var S=cv.width,C=S/2,Rp=C-26;
+  cx.clearRect(0,0,S,S);
+  var scale=zoomM||Math.max(100,(flat||100)*1.25);
+  var ppm=Rp/scale;
+  var rot=(headUp&&heading!=null)?-heading*rad:0;
+  var lat0=pos?pos.coords.latitude:0,lon0=pos?pos.coords.longitude:0;
+  function xy(lat,lon){
+    var dx=(lon-lon0)*Math.cos(lat0*rad)*111320,dy=(lat-lat0)*110540;
+    var rx=dx*Math.cos(rot)-dy*Math.sin(rot),ry=dx*Math.sin(rot)+dy*Math.cos(rot);
+    return [C+rx*ppm,C-ry*ppm,Math.sqrt(dx*dx+dy*dy)];
+  }
+  cx.strokeStyle='#23382b';cx.lineWidth=1;cx.fillStyle='#5d7a68';cx.font='18px system-ui';
+  [0.25,0.5,0.75,1].forEach(function(f){cx.beginPath();cx.arc(C,C,Rp*f,0,7);cx.stroke();
+    if(f===0.5||f===1)cx.fillText(fmt(scale*f),C+4,C-Rp*f+16)});
+  cx.beginPath();cx.moveTo(C,C-Rp);cx.lineTo(C,C+Rp);cx.moveTo(C-Rp,C);cx.lineTo(C+Rp,C);cx.stroke();
+  // north marker
+  var nx=C+Math.sin(rot)*-1*(Rp+14)*-1,ny=C-Math.cos(rot)*(Rp+14);
+  cx.fillStyle='#e57373';cx.font='bold 20px system-ui';cx.textAlign='center';cx.fillText('N',C-Math.sin(rot)*(Rp+12)*-1,C-Math.cos(rot)*(Rp+12)+7);cx.textAlign='left';
+  if(!pos)return;
+  function poly(pts,col,w){
+    cx.strokeStyle=col;cx.lineWidth=w;cx.beginPath();var on=false;
+    pts.forEach(function(p){var q=xy(p[0],p[1]);if(q[2]>scale*1.6){on=false;return}
+      if(!on){cx.moveTo(q[0],q[1]);on=true}else cx.lineTo(q[0],q[1])});
+    cx.stroke();
+  }
+  poly(gpx.track,'#4caf50',3);
+  poly(trail,'#42a5f5',3);
+  gpx.wpts.concat(dests).forEach(function(w){var q=xy(w.lat,w.lon);if(q[2]>scale)return;
+    cx.fillStyle='#9e9e9e';cx.beginPath();cx.arc(q[0],q[1],4,0,7);cx.fill()});
+  if(startPoint){var s=xy(startPoint.lat,startPoint.lon);if(s[2]<=scale){cx.fillStyle='#ce93d8';cx.fillRect(s[0]-5,s[1]-5,10,10)}}
+  if(target){
+    var q=xy(target.lat,target.lon),dx=q[0]-C,dy=q[1]-C,L=Math.sqrt(dx*dx+dy*dy);
+    if(L>Rp){q[0]=C+dx/L*Rp;q[1]=C+dy/L*Rp}
+    cx.fillStyle='#ffb74d';cx.beginPath();cx.arc(q[0],q[1],9,0,7);cx.fill();
+    cx.strokeStyle='#ffb74d';cx.lineWidth=2;cx.setLineDash([6,6]);cx.beginPath();cx.moveTo(C,C);cx.lineTo(q[0],q[1]);cx.stroke();cx.setLineDash([]);
+  }
+  // me
+  var a=(headUp||heading==null)?0:heading*rad;
+  cx.save();cx.translate(C,C);cx.rotate(a);cx.fillStyle='#fff';cx.beginPath();cx.moveTo(0,-14);cx.lineTo(10,10);cx.lineTo(0,5);cx.lineTo(-10,10);cx.closePath();cx.fill();cx.restore();
+  $('scaleTxt').textContent='Radar scale: '+fmt(scale)+' (bahari ring). 🟠 destination · 🔵 trail · 🟢 GPX route';
+}
+
+/* ---------- main update ---------- */
+function update(){
+  var flat=null;
+  if(pos){
+    var c=pos.coords,ca=curAlt();
+    $('me').innerHTML='Aap: '+c.latitude.toFixed(5)+', '+c.longitude.toFixed(5)+'<br>Accuracy ±'+Math.round(c.accuracy)+' m'+
+      (ca!=null?' · Height '+Math.round(ca)+' m':'')+(heading==null?' · compass nahi':'');
+  }
+  if(pos&&target){
+    var c2=pos.coords;
+    flat=haversine(c2.latitude,c2.longitude,target.lat,target.lon);
+    var my=curAlt();
+    var dv=(target.alt!=null&&my!=null)?target.alt-my:null;
+    var d3=dv!=null?Math.sqrt(flat*flat+dv*dv):flat;
+    $('dist').textContent=fmt(d3);$('tname').textContent=target.name+(target.alt!=null?' · '+Math.round(target.alt)+' m':'');
+    var b=bearing(c2.latitude,c2.longitude,target.lat,target.lon);
+    $('arrow').style.transform='rotate('+(heading==null?b:(b-heading+360)%360)+'deg)';
+    var v=$('vert'),vs=$('vertSub');
+    if(dv==null){v.textContent='--';v.className='big';vs.textContent=target.alt==null?'Destination ki height daalo ya GPX load karo':'GPS height nahi mil rahi'}
+    else if(Math.abs(dv)<5){v.textContent='≈ same level';v.className='big ok';vs.textContent='Height lagbhag barabar'}
+    else if(dv>0){v.textContent='⬆ '+Math.round(dv)+' m';v.className='big up';vs.textContent='upar chadhna hai'}
+    else{v.textContent='⬇ '+Math.round(-dv)+' m';v.className='big down';vs.textContent='neeche utarna hai'}
+    var now=Date.now();
+    if(lastDist==null){lastDist=d3;lastT=now}
+    else if(now-lastT>6000){var diff=lastDist-d3;
+      trendTxt=Math.abs(diff)>3?(diff>0?'✅ paas aa rahe ho ('+Math.round(diff)+' m)':'⚠️ door ja rahe ho ('+Math.round(-diff)+' m)'):'';
+      lastDist=d3;lastT=now}
+    $('trend').textContent=trendTxt;$('trend').className='sub '+(trendTxt.indexOf('✅')===0?'ok':'bad');
+  }
+  drawRadar(flat);
+}
+update();
+
+function net(){$('net').textContent=navigator.onLine?'· online':'· offline'}
+addEventListener('online',net);addEventListener('offline',net);net();
+if('serviceWorker' in navigator){navigator.serviceWorker.register('sw.js').catch(function(){})}
+})();
+</script>
+</body>
+</html>
